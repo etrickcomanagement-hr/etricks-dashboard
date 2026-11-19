@@ -29,7 +29,7 @@
   E.page({
     id: 'settings', title: 'Settings & Backups', icon: '⚙', roles: ['admin'], group: 'Administration', order: 50,
     async render(el) {
-      const [s, backups, mods, gate, full, health] = await Promise.all([E.get('/api/settings'), E.get('/api/backups'), E.get('/api/modules'), E.get('/api/gate/status'), E.get('/api/backups/full'), E.get('/api/metrics').catch(() => null)]);
+      const [s, backups, mods, gate, full, health, ops] = await Promise.all([E.get('/api/settings'), E.get('/api/backups'), E.get('/api/modules'), E.get('/api/gate/status'), E.get('/api/backups/full'), E.get('/api/metrics').catch(() => null), E.user.ops ? Promise.resolve(null) : E.get('/api/ops').catch(() => null)]);
       const upFor = (n) => (n >= 86400 ? `${Math.floor(n / 86400)} d ${Math.floor((n % 86400) / 3600)} h` : n >= 3600 ? `${Math.floor(n / 3600)} h ${Math.floor((n % 3600) / 60)} min` : `${Math.floor(n / 60)} min`);
       const size = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
       E.mount(el, html`${E.pageHead('Settings & backups', 'Company preferences, security, data safety and modules.')}
@@ -48,11 +48,15 @@
             ${E.field({ name: 'fxGBP', label: `1 GBP = ${s.currency}`, type: 'number', value: s.fxRates.GBP, attrs: 'step="any" min="0.0001"' })}</div>
             <div class="foot" style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn primary">Save settings</button></div></form>
           <div class="grid">
-            <div class="card"><h3>Admin password</h3><p class="muted">Use a long, unique password. Heads of department are set from Departments, team leaders and team passwords from Teams.</p><button class="btn" id="adminPw">Change admin password</button></div>
+            ${E.user.ops ? '' : html`<div class="card"><h3>Admin password</h3><p class="muted">Use a long, unique password. Heads of department are set from Departments, team leaders and team passwords from Teams.</p><button class="btn" id="adminPw">Change admin password</button></div>
+            <div class="card"><h3>Operations portal</h3>
+              <p class="muted">A second door to the whole system with <b>every permission of the admin</b>: the same pages, the same powers. It has its own password, and <b>only you set, change or switch it off</b>. The Operations portal itself cannot change the admin password, the website access password or this password. What it does is written to the activity log as "Operations".</p>
+              <p>${ops && ops.enabled ? html`<span class="badge ok">On</span> <span class="muted small">password set ${fmt.dateTime(ops.setAt)}</span>` : html`<span class="badge warn">Off</span> <span class="muted small">nobody can sign in to it</span>`}</p>
+              <div class="row"><button class="btn primary" id="opsSet">${ops && ops.enabled ? 'Change the Operations password' : 'Set the Operations password'}</button>${ops && ops.enabled ? html`<button class="btn danger" id="opsOff">Switch it off</button>` : ''}</div></div>`}
             <div class="card"><h3>Website access password</h3>
               <p class="muted">Visitors must type this password before they can even see the departments or sign in. Only you can set, change or turn it off. A new password makes everyone who is not signed in type it again; people already signed in keep working.</p>
               <p>${gate.enabled ? html`<span class="badge ok">On</span> <span class="muted small">since ${fmt.dateTime(gate.setAt)}</span>` : html`<span class="badge warn">Off</span> <span class="muted small">anybody who opens the website sees the departments</span>`}</p>
-              <div class="row"><button class="btn primary" id="gateSet">${gate.enabled ? 'Change the access password' : 'Set an access password'}</button>${gate.enabled ? html`<button class="btn danger" id="gateOff">Turn it off</button>` : ''}</div></div>
+              ${E.user.ops ? html`<p class="muted small">Only the admin can change this.</p>` : html`<div class="row"><button class="btn primary" id="gateSet">${gate.enabled ? 'Change the access password' : 'Set an access password'}</button>${gate.enabled ? html`<button class="btn danger" id="gateOff">Turn it off</button>` : ''}</div>`}</div>
             <div class="card"><h3>Full backup <button class="btn sm primary" id="fullNow">Create full backup now</button></h3>
               <p class="muted small">Every ${full.days} days eTricks makes a complete copy of <b>everything</b> in the software: departments, people, attendance, leave, tasks, finance, sheets, chats and settings. You get an alert when it is ready. <b>Download it within ${full.graceDays} days. A backup that is not downloaded is deleted automatically.</b> After you have downloaded it you can delete it from the server.</p>
               <p class="small">${full.nextDue ? html`Next automatic backup: <b>${fmt.date(full.nextDue)}</b>` : ''}</p>
@@ -103,7 +107,22 @@
       };
       // The copy counts as downloaded when the whole file has arrived; look again a few seconds after the click.
       E.$$('a[data-dl]', el).forEach((a) => a.addEventListener('click', () => { E.toast('Download started. This page updates when it has finished.'); setTimeout(redraw, 6000); }));
-      E.$('#gateSet', el).onclick = () => E.modal({
+      const opsSet = E.$('#opsSet', el);
+      if (opsSet) opsSet.onclick = () => E.modal({
+        title: ops && ops.enabled ? 'Change the Operations password' : 'Set the Operations password', submit: 'Save password',
+        body: html`<p class="muted">Give this password only to the people who run operations. It must be different from your admin password (at least 8 characters). Whoever is signed in to the Operations portal is signed out when you save.</p><div class="form">${E.field({ name: 'password', label: 'Operations password', type: 'password', required: true, full: true, attrs: 'autocomplete="new-password"' })}${E.field({ name: 'again', label: 'Type it again', type: 'password', required: true, full: true, attrs: 'autocomplete="new-password"' })}</div>`,
+        onSubmit: async (v, { close }) => {
+          if (v.password !== v.again) throw new Error('The two passwords are not the same');
+          await E.put('/api/ops', { password: v.password });
+          E.toast('Operations password saved'); close(); E.pages.find((p) => p.id === 'settings').render(el);
+        },
+      });
+      const opsOff = E.$('#opsOff', el);
+      if (opsOff) opsOff.onclick = async () => {
+        if (!(await E.confirm('Switch the Operations portal off? Nobody can sign in to it, and whoever is signed in now is signed out.', { yes: 'Switch it off', danger: true }))) return;
+        try { await E.del('/api/ops'); E.toast('Operations portal is off'); E.pages.find((p) => p.id === 'settings').render(el); } catch (ex) { E.toast(ex.message, 'bad'); }
+      };
+      if (E.$('#gateSet', el)) E.$('#gateSet', el).onclick = () => E.modal({
         title: gate.enabled ? 'Change the access password' : 'Set an access password', submit: 'Save password',
         body: html`<p class="muted">Share this password only with your team and clients. Use at least 8 characters.</p><div class="form">${E.field({ name: 'password', label: 'Access password', type: 'password', required: true, full: true, attrs: 'autocomplete="new-password"' })}${E.field({ name: 'again', label: 'Type it again', type: 'password', required: true, full: true, attrs: 'autocomplete="new-password"' })}</div>`,
         onSubmit: async (v, { close }) => {
@@ -117,7 +136,7 @@
         if (!(await E.confirm('Turn the access password off? Anybody who opens the website will see the departments again.', { yes: 'Turn it off', danger: true }))) return;
         try { await E.del('/api/gate'); E.toast('Access password is off'); E.pages.find((p) => p.id === 'settings').render(el); } catch (ex) { E.toast(ex.message, 'bad'); }
       };
-      E.$('#adminPw', el).onclick = () => E.modal({
+      if (E.$('#adminPw', el)) E.$('#adminPw', el).onclick = () => E.modal({
         title: 'Change admin password', submit: 'Change password',
         body: html`<div class="form">${E.field({ name: 'currentPassword', label: 'Current password', type: 'password', required: true, full: true })}${E.field({ name: 'newPassword', label: 'New password (min 8 characters)', type: 'password', required: true, full: true })}</div>`,
         onSubmit: async (v, { close }) => { await E.put('/api/auth/admin-password', v); E.toast('Admin password changed'); close(); },

@@ -46,7 +46,7 @@
     const depts = await (showLanding.prefetch || E.get('/api/public/departments'));
     showLanding.prefetch = null;
     E.mount(app, html`<div class="landing">
-      <header><span></span><button class="btn" data-portal="admin">Admin portal</button></header>
+      <header><span></span><span class="row" style="gap:8px"><button class="btn" data-portal="ops">Operations portal</button><button class="btn" data-portal="admin">Admin portal</button></span></header>
       <main>
         <div class="hero">${E.logo(true)}
           <h1>Welcome to the ${E.settings.companyName || 'eTricks'} Hub</h1>
@@ -71,8 +71,8 @@
   }
 
   function openLogin(portal, dept) {
-    const titles = { client: `Client Portal - ${dept?.name}`, admin: 'Admin portal', hod: `Head of Department Portal - ${dept?.name}`, leader: `Team Leader Portal - ${dept?.name}`, member: `Team Member Portal - ${dept?.name}` };
-    const who = { hod: 'Your password was set by the admin.', leader: 'Your password was set by your head of department.' };
+    const titles = { client: `Client Portal - ${dept?.name}`, admin: 'Admin portal', ops: 'Operations portal', hod: `Head of Department Portal - ${dept?.name}`, leader: `Team Leader Portal - ${dept?.name}`, member: `Team Member Portal - ${dept?.name}` };
+    const who = { hod: 'Your password was set by the admin.', leader: 'Your password was set by your head of department.', ops: 'The password of the Operations portal is set by the admin.' };
     const finish = async (close) => { close(); await boot(); };
 
     if (portal === 'client') {
@@ -397,7 +397,7 @@
     E.mount(app, html`<div class="shell">
       <aside class="side" id="side">
         ${E.logo()}
-        <div class="who ${u.role === 'admin' ? 'has-photo' : ''}">${u.role === 'admin' ? html`<img class="avatar" src="/img/admin.jpg" alt="">` : ''}<div><span class="muted">${ROLE_NAME[u.role]}${place ? ` · ${place}` : ''}</span><b>${u.role === 'client' ? u.username : u.name || u.label}</b></div></div>
+        <div class="who ${u.role === 'admin' && !u.ops ? 'has-photo' : ''}">${u.role === 'admin' && !u.ops ? html`<img class="avatar" src="/img/admin.jpg" alt="">` : ''}<div><span class="muted">${u.ops ? 'Admin powers' : ROLE_NAME[u.role]}${place ? ` · ${place}` : ''}</span><b>${u.role === 'client' ? u.username : u.name || u.label}</b></div></div>
         <button class="btn bell" id="bell" type="button">🔔 Notifications <span class="bell-count" hidden></span></button>
         <nav class="nav">${nav}</nav>
         <div class="spacer"></div>
