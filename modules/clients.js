@@ -287,19 +287,22 @@
     picker.set(r.candidates);
   }
 
-  async function clientForm(existing, onSaved) {
+  // `parent`: a new store account under that client login (no ID or password of its own).
+  async function clientForm(existing, onSaved, parent = null) {
     const [depts, teams] = await Promise.all([E.departments(), E.teams('')]);
-    const c = existing || {};
+    const c = existing || (parent ? { currency: parent.currency } : {});
+    const sub = !!parent || !!existing?.parentId; // an account that signs in through another login
     const teamOpts = (deptId) => [{ value: '', label: 'Whole department' }, ...teams.filter((t) => String(t.departmentId) === String(deptId)).map((t) => ({ value: t.id, label: t.name }))];
     let secretLoaded = false;
     let picker;
     const { form } = E.modal({
-      title: existing ? `Client ${c.username}` : 'Add client', wide: true, submit: existing ? 'Save' : 'Create client',
-      body: html`<div class="form">
-        ${E.field({ name: 'username', label: 'Client ID (username)', value: c.username, placeholder: existing ? '' : 'Leave empty for an automatic ID like CL-0001', help: 'The team knows the client only by this ID. Letters, numbers, dot, dash.' })}
-        ${existing ? E.field({ name: 'status', label: 'Status', type: 'select', value: c.status, options: [{ value: 'active', label: 'Active' }, { value: 'disabled', label: 'Disabled (cannot sign in)' }] })
-          : E.field({ name: 'password', label: 'Portal password', type: 'password', required: true, help: 'At least 8 characters. You give it to the client.', attrs: 'autocomplete="new-password"' })}
-        ${E.field({ name: 'departmentId', label: 'Department', type: 'select', required: true, value: c.departmentId ?? '', options: [{ value: '', label: 'Select…' }, ...E.idOptions(depts)] })}
+      title: existing ? `Client ${c.username}` : parent ? `Add account to ${parent.username}` : 'Add client', wide: true, submit: existing ? 'Save' : parent ? 'Add account' : 'Create client',
+      body: html`${parent ? html`<p class="muted">A store on another platform (or a second store) of the same client. The client sees it inside the same login as <b>${parent.username}</b>. It has its own team, sheets and updates.</p>` : ''}<div class="form">
+        ${parent ? '' : E.field({ name: 'username', label: 'Client ID (username)', value: c.username, placeholder: existing ? '' : 'Leave empty for an automatic ID like CL-0001', help: 'The team knows the client only by this ID. Letters, numbers, dot, dash.' })}
+        ${existing ? E.field({ name: 'status', label: 'Status', type: 'select', value: c.status, options: [{ value: 'active', label: 'Active' }, { value: 'disabled', label: sub ? 'Disabled (hidden from the client)' : 'Disabled (cannot sign in)' }] })
+          : parent ? '' : E.field({ name: 'password', label: 'Portal password', type: 'password', required: true, help: 'At least 8 characters. You give it to the client.', attrs: 'autocomplete="new-password"' })}
+        ${E.field({ name: 'storeName', label: 'Account name the client sees', value: c.storeName, placeholder: 'e.g. Store 1', help: 'Shown after the platform, for example "eBay · Store 1". The client reads this: no staff names.' })}
+        ${E.field({ name: 'departmentId', label: sub ? 'Platform (department)' : 'Department', type: 'select', required: true, value: c.departmentId ?? '', options: [{ value: '', label: 'Select…' }, ...E.idOptions(depts)] })}
         ${E.field({ name: 'teamId', label: 'Team that works for this client', type: 'select', value: c.teamId ?? '', options: teamOpts(c.departmentId), help: 'The client\'s own team (optional). The people who work for it are chosen below, from any team or department.' })}
         ${E.field({ name: 'currency', label: 'Currency shown to this client', type: 'select', required: true, value: c.currency || defaultCur(), options: CUR_OPTS, help: 'The client sees all its sales in this currency. An update written in another currency is converted with the exchange rates in Settings.' })}
         <div class="sect">Select team members</div>
@@ -337,9 +340,10 @@
           await E.put(`/api/clients/${c.id}`, body);
           E.toast('Saved'); close(); onSaved();
         } else {
-          const r = await E.post('/api/clients', body);
+          const r = await E.post('/api/clients', parent ? { ...body, parentId: parent.id } : body);
           close(); onSaved();
-          credentials({ username: r.username }, v.password, 'Client created');
+          if (parent) E.toast(`Account ${r.username} added to ${parent.username}`);
+          else credentials({ username: r.username }, v.password, 'Client created');
         }
       },
     });
@@ -367,33 +371,62 @@
     E.$('.btn.primary', form).classList.add('danger');
   }
 
+  // Join a client login that already exists into this one: one login then shows both.
+  function joinForm(main, all, onDone) {
+    const others = all.filter((c) => !c.parentId && c.id !== main.id);
+    if (!others.length) { E.toast('There is no other client to join', 'bad'); return; }
+    E.modal({
+      title: `Join another client into ${main.username}`, submit: 'Join',
+      body: html`<p>Choose the login that belongs to the <b>same client</b>. After joining, the client signs in only with <b>${main.username}</b> and sees both. Reports, sheets and chat stay as they are; the other ID stops signing in. You can separate them again at any time.</p>
+        <p class="muted small">Tip: take a full backup first (Settings &amp; Backups).</p>
+        <div class="form">${E.field({ name: 'clientId', label: 'Client to join', type: 'select', required: true, full: true, options: [{ value: '', label: 'Select…' }, ...others.map((c) => ({ value: c.id, label: `${c.username}${c.displayName ? ` · ${c.displayName}` : ''} (${c.departmentName})` }))] })}</div>`,
+      onSubmit: async (v, { close }) => {
+        await E.post(`/api/clients/${main.id}/link`, { clientId: Number(v.clientId) });
+        E.toast('Joined: one login now shows both'); close(); onDone();
+      },
+    });
+  }
+  async function separate(c, all, onDone) {
+    const main = all.find((x) => x.id === c.parentId);
+    if (!(await E.confirm(`Separate ${c.username} from ${main?.username || 'its login'}? The client no longer sees it in that login. It can sign in on its own after you set a password for it (🔑).`, { yes: 'Separate', danger: true }))) return;
+    try { await E.post(`/api/clients/${c.id}/unlink`); E.toast('Separated'); onDone(); } catch (ex) { E.toast(ex.message, 'bad'); }
+  }
+
   E.page({
     id: 'clients', title: 'Clients', icon: '◈', roles: ['admin'], group: 'Clients', order: 5,
     async render(el) {
       let rows = [];
+      let all = [];
       const ctrl = await E.listPage(el, {
-        title: 'Clients', subtitle: 'Every client gets a portal with their daily sales, a chat and urgent alerts. You keep their private details here; the team knows only the client ID.', dept: true,
+        title: 'Clients', subtitle: 'Every client gets a portal with their daily sales, a chat and urgent alerts. A client with several stores has one login: add the other stores with "+ Account". The team knows only the client ID.', dept: true,
         actions: html`<button class="btn primary" data-act="add">+ Add client</button>`,
         filters: [{ name: 'search', label: 'Search', placeholder: 'ID or name' }],
         load: async (f) => {
-          rows = (await E.get('/api/clients')).filter((c) => (!f.departmentId || String(c.departmentId) === f.departmentId)
-            && (!f.search || `${c.username} ${c.displayName || ''}`.toLowerCase().includes(f.search.toLowerCase())));
-          const waiting = rows.filter((c) => c.alertNeedsReply).length;
-          return html`<div class="stats">${E.stat('Clients', rows.length)}${E.stat('Active', rows.filter((c) => c.status === 'active').length, { cls: 'accent' })}${E.stat('Alerts waiting', waiting, { cls: waiting ? 'bad' : '' })}</div>
+          all = await E.get('/api/clients');
+          rows = all.filter((c) => (!f.departmentId || String(c.departmentId) === f.departmentId)
+            && (!f.search || `${c.username} ${c.displayName || ''} ${c.storeName || ''}`.toLowerCase().includes(f.search.toLowerCase())));
+          // every login followed by its accounts
+          const place = new Map(all.filter((c) => !c.parentId).map((c, i) => [c.id, i]));
+          rows.sort((a, b) => place.get(a.rootId) - place.get(b.rootId) || Number(!!a.parentId) - Number(!!b.parentId) || a.id - b.id);
+          const logins = rows.filter((c) => !c.parentId);
+          const waiting = logins.filter((c) => c.alertNeedsReply).length;
+          return html`<div class="stats">${E.stat('Client logins', logins.length)}${E.stat('Accounts', rows.length)}${E.stat('Active', rows.filter((c) => c.status === 'active').length, { cls: 'accent' })}${E.stat('Alerts waiting', waiting, { cls: waiting ? 'bad' : '' })}</div>
             ${E.table([
-              { label: 'Client', render: (c) => html`<b>${c.username}</b> <span class="badge">${c.currency}</span>${c.displayName ? html`<div class="muted small">${c.displayName}</div>` : ''}` },
+              { label: 'Client', render: (c) => html`${c.parentId ? html`<span class="muted">↳ </span>` : ''}<b>${c.username}</b> <span class="badge">${c.currency}</span>${c.storeName ? html` <span class="badge info">${c.storeName}</span>` : ''}${c.displayName ? html`<div class="muted small">${c.displayName}</div>` : ''}${c.parentId ? html`<div class="muted small">signs in through ${all.find((x) => x.id === c.parentId)?.username || 'the main login'}</div>` : ''}` },
               { label: 'Department / team', render: (c) => html`${c.departmentName}<div class="muted small">${c.teamName || 'Whole department'}</div>` },
               { label: 'Team members', render: (c) => (c.staffCount ? html`${c.staffCount} chosen` : html`<span class="badge warn">Nobody chosen</span>`) },
               { label: 'Status', render: (c) => (c.status === 'active' ? html`<span class="badge ok">Active</span>` : html`<span class="badge bad">Disabled</span>`) },
               { label: 'Today (sales)', class: 'num', render: (c) => salesCell(c.today, c.currency) }, { label: 'Total sales', class: 'num', render: (c) => salesCell(c.total, c.currency) },
-              { label: 'Last sign-in', render: (c) => (c.lastLoginAt ? fmt.dateTime(c.lastLoginAt) : html`<span class="muted">Never</span>`) },
-              { label: 'Chat', render: (c) => html`${c.alertNeedsReply ? html`<span class="badge bad">Alert waiting</span> ` : ''}${c.inquiryNeedsReply ? html`<span class="badge warn">Message waiting</span>` : ''}${!c.alertNeedsReply && !c.inquiryNeedsReply ? html`<span class="muted">-</span>` : ''}` },
-              { label: '', class: 'right', render: (c) => html`<div class="actions"><button class="btn sm" data-act="chat" data-id="${c.id}">Chat</button><button class="btn sm" data-act="alerts" data-id="${c.id}">Alerts</button><button class="btn sm" data-act="people" data-id="${c.id}">Members</button><button class="btn sm" data-act="edit" data-id="${c.id}">Edit</button><button class="btn sm" data-act="pw" data-id="${c.id}">🔑</button><button class="btn sm danger" data-act="del" data-id="${c.id}">Delete</button></div>` },
+              { label: 'Last sign-in', render: (c) => (c.parentId ? html`<span class="muted">-</span>` : c.lastLoginAt ? fmt.dateTime(c.lastLoginAt) : html`<span class="muted">Never</span>`) },
+              { label: 'Chat', render: (c) => html`${!c.parentId && c.alertNeedsReply ? html`<span class="badge bad">Alert waiting</span> ` : ''}${!c.parentId && c.inquiryNeedsReply ? html`<span class="badge warn">Message waiting</span>` : ''}${c.parentId || (!c.alertNeedsReply && !c.inquiryNeedsReply) ? html`<span class="muted">-</span>` : ''}` },
+              { label: '', class: 'right', render: (c) => html`<div class="actions">${c.parentId ? '' : html`<button class="btn sm" data-act="chat" data-id="${c.id}">Chat</button><button class="btn sm" data-act="alerts" data-id="${c.id}">Alerts</button>`}<button class="btn sm" data-act="people" data-id="${c.id}">Members</button><button class="btn sm" data-act="edit" data-id="${c.id}">Edit</button>${c.parentId ? html`<button class="btn sm" data-act="split" data-id="${c.id}">Separate</button>`
+                : html`<button class="btn sm" data-act="account" data-id="${c.id}" title="Add a store account under this login">+ Account</button><button class="btn sm" data-act="join" data-id="${c.id}" title="Join an existing client into this login">Join</button><button class="btn sm" data-act="pw" data-id="${c.id}" title="New password">🔑</button>`}<button class="btn sm danger" data-act="del" data-id="${c.id}">Delete</button></div>` },
             ], rows, 'No clients yet. Add the first one.')}`;
         },
         bind: (box, refresh) => {
-          const find = (id) => rows.find((c) => String(c.id) === id);
+          const find = (id) => all.find((c) => String(c.id) === id);
           E.actions(box, {
+            account: (id) => clientForm(null, refresh, find(id)), join: (id) => joinForm(find(id), all, refresh), split: (id) => separate(find(id), all, refresh),
             edit: (id) => clientForm(find(id), refresh), people: (id) => peopleForm(find(id), refresh), pw: (id) => resetPassword(find(id)), del: (id) => deleteClient(find(id), refresh),
             chat: (id) => staffChat(find(id), 'inquiry', refresh), alerts: (id) => staffChat(find(id), 'alert', refresh),
           });
@@ -486,6 +519,13 @@
   // ====================================================================================
   // TEAM: chat and alerts with clients
   // ====================================================================================
+  // The chat is one for all accounts of a login: list it once (under the main ID when this person can see it).
+  const oneChatEach = (list) => {
+    const by = new Map();
+    for (const c of list) if (!by.has(c.rootId) || c.id === c.rootId) by.set(c.rootId, c);
+    return [...by.values()];
+  };
+
   function chatList(id, channel, title, subtitle) {
     return async (el) => {
       const alert = channel === 'alert';
@@ -494,7 +534,7 @@
         title, subtitle,
         actions: alert ? html`<button class="btn primary" data-act="raise">🚨 Raise an alert to a client</button>` : '',
         load: async () => {
-          clients = await E.get('/api/clients');
+          clients = oneChatEach(await E.get('/api/clients'));
           const needs = (c) => (alert ? c.alertNeedsReply : c.inquiryNeedsReply);
           const at = (c) => (alert ? c.lastAlertAt : c.lastInquiryAt);
           const sorted = [...clients].filter((c) => c.status === 'active').sort((a, b) => Number(needs(b)) - Number(needs(a)) || String(at(b) || '').localeCompare(String(at(a) || '')));
@@ -548,7 +588,7 @@
           <div style="margin-top:14px">${E.table([
             { label: 'Date', render: (x) => html`<b>${fmt.date(x.date)}</b>` }, { label: 'Orders', class: 'num', render: (x) => fmt.num(x.orders) }, { label: 'Investment', class: 'num', render: (x) => moneyIn(x.investment, cur) },
             { label: 'Sales', class: 'num', render: (x) => moneyIn(x.sales, cur) }, { label: 'Revenue', class: 'num', render: (x) => revenueIn(x.revenue, cur) },
-            { label: 'What eTricks did', class: 'wrap', render: (x) => html`${x.updates.filter((u) => u.note || u.market || u.store).map((u) => html`<div class="small">${[u.market, u.store].filter(Boolean).join(' · ')}${u.note ? html`${u.market || u.store ? ': ' : ''}${u.note}` : ''}</div>`)}${x.updates.every((u) => !u.note && !u.market && !u.store) ? html`<span class="muted small">-</span>` : ''}` },
+            { label: 'What eTricks did', class: 'wrap', render: (x) => html`${x.updates.filter((u) => u.note || u.market || u.store).map((u) => html`<div class="small">${u.account ? html`<span class="badge">${u.account}</span> ` : ''}${[u.market, u.store].filter(Boolean).join(' · ')}${u.note ? html`${u.market || u.store ? ': ' : ''}${u.note}` : ''}</div>`)}${x.updates.every((u) => !u.note && !u.market && !u.store) ? html`<span class="muted small">-</span>` : ''}` },
           ], c.days, 'No updates in this period.')}</div>
           ${c.days.length ? html`<p class="muted small" style="margin-top:6px">In this period: ${fmt.num(c.range.orders)} orders · investment ${moneyIn(c.range.investment, cur)} · sales ${moneyIn(c.range.sales, cur)} · revenue ${moneyIn(c.range.revenue, cur)}</p>` : ''}
           <h3 style="margin:26px 0 10px">Total <span class="muted" style="font-weight:400;font-size:14px">· ${c.total.since ? `since ${fmt.date(c.total.since)} · ${c.total.days} day${c.total.days === 1 ? '' : 's'}` : 'nothing yet'}</span></h3>
@@ -561,6 +601,12 @@
           ${d.accounts.length > 1 ? html`<div class="tabs sheetabs"><button type="button" class="${account === 'all' ? 'on active' : ''}" data-sales-acc="all">All accounts</button>${d.accounts.map((a) => html`<button type="button" class="${String(account) === String(a.no) ? 'on active' : ''}" data-sales-acc="${a.no}">${a.label}</button>`)}</div>` : ''}
           <form class="filters" id="range" style="margin-bottom:18px">${E.field({ name: 'from', label: 'From', type: 'date', value: d.from })}${E.field({ name: 'to', label: 'To', type: 'date', value: d.to })}</form>
           ${d.converted ? html`<p class="muted small" style="margin:-6px 0 16px">All figures are in ${CUR_LABEL[d.currency] || d.currency}. An update written in another currency is converted with the exchange rates of the day.</p>` : ''}
+          ${d.byAccount?.length ? html`<h3 style="margin:0 0 10px">Your accounts</h3><div style="margin-bottom:26px">${E.table([
+            { label: 'Account', render: (a) => html`<button type="button" class="btn sm" data-sales-acc="${a.no}">${a.label}</button>` },
+            { label: 'Orders today', class: 'num', render: (a) => fmt.num(a.today.orders) }, { label: 'Sales today', class: 'num', render: (a) => moneyIn(a.today.sales, d.currency) },
+            { label: 'Sales this month', class: 'num', render: (a) => moneyIn(a.month.sales, d.currency) }, { label: 'Total orders', class: 'num', render: (a) => fmt.num(a.total.orders) },
+            { label: 'Total sales', class: 'num', render: (a) => moneyIn(a.total.sales, d.currency) }, { label: 'Total revenue', class: 'num', render: (a) => revenueIn(a.total.revenue, d.currency) },
+          ], d.byAccount, 'No accounts yet.')}</div>` : ''}
           ${d.currencies.length ? d.currencies.map((c) => block(c, false)) : html`<div class="card empty">Nothing has been reported yet. Your sales appear here as soon as the team adds the first update.</div>`}`);
         E.$('#range', el).addEventListener('change', (ev) => { const f = E.readForm(ev.currentTarget); if (f.from && f.to) draw(f.from, f.to).catch((ex) => E.toast(ex.message, 'bad')); });
       };
